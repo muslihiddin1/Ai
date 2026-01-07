@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <title>Hand Controlled Particles (Fixed)</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; font-family: sans-serif; }
+        canvas { display: block; }
+        
+        /* Kamera oynasi */
+        #video-container {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            width: 200px;
+            height: 150px;
+            border: 2px solid #00ffcc;
+            border-radius: 10px;
+            overflow: hidden;
+            opacity: 0.7;
+            transform: scaleX(-1); /* Oynani to'g'ri ko'rsatish */
+            z-index: 10;
+        }
+        #input_video { width: 100%; height: 100%; object-fit: cover; }
+        
+        /* UI Matnlar */
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #fff;
+            pointer-events: none;
+            z-index: 20;
+        }
+        h1 { margin: 0; font-size: 1.5rem; text-shadow: 0 0 10px #00ffcc; }
+        .hud-item { margin-top: 5px; font-size: 0.9rem; color: #ccc; }
+        #current-shape { font-size: 1.2rem; color: #ff0055; font-weight: bold; margin-top: 10px;}
+
+        /* YANGI: Qo'l joylashuvini ko'rsatuvchi indikator */
+        #zone-bar-container {
+            position: absolute;
+            bottom: 50px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 60%;
+            height: 30px;
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid #555;
+            border-radius: 15px;
+            z-index: 20;
+            display: flex;
+        }
+        .zone-label {
+            flex: 1;
+            text-align: center;
+            line-height: 30px;
+            color: rgba(255,255,255,0.5);
+            font-size: 12px;
+            border-right: 1px solid #333;
+        }
+        .zone-label:last-child { border-right: none; }
+        
+        #hand-cursor {
+            position: absolute;
+            top: -5px;
+            left: 0%; /* JS orqali o'zgaradi */
+            width: 10px;
+            height: 40px;
+            background-color: #00ffcc;
+            box-shadow: 0 0 10px #00ffcc;
+            transform: translateX(-50%);
+            transition: left 0.1s linear;
+        }
+
+        #loading {
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            color: #00ffcc;
+            font-size: 1.5rem;
+        }
+    </style>
+    <!-- Three.js va MediaPipe yuklash -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+</head>
+<body>
+
+    <div id="loading">Tizim yuklanmoqda...<br><small>Iltimos kamera ruxsatini bering</small></div>
+
+    <div id="ui">
+        <h1>3D Zarrachalar Tizimi</h1>
+        <div class="hud-item">🖐 <b>Chap/O'ng:</b> Shaklni o'zgartirish</div>
+        <div class="hud-item">🤏 <b>Chimchilash:</b> Kichraytirish/Portlatish</div>
+        <div id="current-shape">SHAKL: SPHERE</div>
+    </div>
+
+    <!-- Vizual indikator (Qo'l qayerdaligini ko'rish uchun) -->
+    <div id="zone-bar-container">
+        <div class="zone-label">SHAR (Sphere)</div>
+        <div class="zone-label">YURAK (Heart)</div>
+        <div class="zone-label">SATURN</div>
+        <div class="zone-label">GUL (Flower)</div>
+        <div id="hand-cursor"></div>
+    </div>
+
+    <div id="video-container">
+        <video id="input_video"></video>
+    </div>
+
+<script>
+    // --- SOZLAMALAR ---
+    const PARTICLE_COUNT = 8000;
+    const PARTICLE_SIZE = 0.18;
+    const LERP_SPEED = 0.06; // O'tish tezligi
+    
+    // --- O'ZGARUVCHILAR ---
+    let scene, camera, renderer, particles, geometry;
+    let targetPositions = [];
+    let currentShape = 'sphere';
+    let time = 0;
+    
+    // Qo'l holati
+    let handX = 0.1; // Boshlanishiga chap taraf (Sphere)
+    let handY = 0.5; 
+    let pinchDistance = 1.0; 
+    let isHandPresent = false;
+
+    // --- 1. THREE.JS TIZIMI ---
+    function initThree() {
+        scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x050505, 0.02);
+
+        camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 30;
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // Optimizatsiya
+        document.body.appendChild(renderer.domElement);
+
+        createParticles();
+        window.addEventListener('resize', onWindowResize, false);
+    }
+
+    function createParticles() {
+        geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(PARTICLE_COUNT * 3);
+        const colors = new Float32Array(PARTICLE_COUNT * 3);
+        targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+
+        const colorObj = new THREE.Color();
+
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            positions[i * 3] = (Math.random() - 0.5) * 50;
+            positions[i * 3 + 1] = (Math.random() - 0.5) * 50;
+            positions[i * 3 + 2] = (Math.random() - 0.5) * 50;
+
+            colorObj.setHSL(Math.random(), 0.8, 0.5);
+            colors[i * 3] = colorObj.r;
+            colors[i * 3 + 1] = colorObj.g;
+            colors[i * 3 + 2] = colorObj.b;
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+        const material = new THREE.PointsMaterial({
+            size: PARTICLE_SIZE,
+            vertexColors: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            transparent: true,
+            opacity: 0.9
+        });
+
+        particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+        
+        calculateShape('sphere');
+    }
+
+    // --- 2. SHAKL FORMULALARI ---
+    function calculateShape(type) {
+        if(currentShape === type) return; // Qayta hisoblama
+
+        currentShape = type;
+        const positions = targetPositions;
+        
+        // Ekranga yozish
+        const label = type === 'sphere' ? 'SHAR' : 
+                      type === 'heart' ? 'YURAK' : 
+                      type === 'saturn' ? 'SATURN' : 'GUL';
+        document.getElementById('current-shape').innerText = "SHAKL: " + label;
+
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            const i3 = i * 3;
+            let x, y, z;
+
+            if (type === 'sphere') {
+                const phi = Math.acos(-1 + (2 * i) / PARTICLE_COUNT);
+                const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+                const r = 10;
+                x = r * Math.cos(theta) * Math.sin(phi);
+                y = r * Math.sin(theta) * Math.sin(phi);
+                z = r * Math.cos(phi);
+
+            } else if (type === 'heart') {
+                const phi = (i / PARTICLE_COUNT) * Math.PI * 2;
+                const r = 0.55; 
+                // Yurak formulasi
+                x = r * 16 * Math.pow(Math.sin(phi), 3);
+                y = r * (13 * Math.cos(phi) - 5 * Math.cos(2 * phi) - 2 * Math.cos(3 * phi) - Math.cos(4 * phi));
+                z = (Math.random() - 0.5) * 5; // 3D qalinlik
+
+            } else if (type === 'saturn') {
+                if (i < PARTICLE_COUNT * 0.6) {
+                    // Sayyora
+                    const phi = Math.acos(-1 + (2 * i) / (PARTICLE_COUNT*0.6));
+                    const theta = Math.sqrt((PARTICLE_COUNT*0.6) * Math.PI) * phi;
+                    const r = 6;
+                    x = r * Math.cos(theta) * Math.sin(phi);
+                    y = r * Math.sin(theta) * Math.sin(phi);
+                    z = r * Math.cos(phi);
+                } else {
+                    // Uzuklari
+                    const angle = (i * 0.1);
+                    const r = 9 + Math.random() * 7;
+                    x = r * Math.cos(angle);
+                    z = r * Math.sin(angle);
+                    y = (Math.random() - 0.5) * 0.2; 
+                }
+                // Nishablik
+                const tilt = 0.5;
+                const _x = x;
+                x = _x * Math.cos(tilt) - y * Math.sin(tilt);
+                y = _x * Math.sin(tilt) + y * Math.cos(tilt);
+
+            } else if (type === 'flower') {
+                const phi = Math.acos(-1 + (2 * i) / PARTICLE_COUNT);
+                const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+                const r = 8 + 4 * Math.sin(5 * phi) * Math.cos(3 * theta);
+                x = r * Math.cos(theta) * Math.sin(phi);
+                y = r * Math.sin(theta) * Math.sin(phi);
+                z = r * Math.cos(phi);
+            }
+
+            positions[i3] = x;
+            positions[i3 + 1] = y;
+            positions[i3 + 2] = z;
+        }
+    }
+
+    // --- 3. ANIMATSIYA LOOP ---
+    function animate() {
+        requestAnimationFrame(animate);
+        time += 0.01;
+
+        // UI Indikatorni yangilash
+        const cursorPercent = Math.min(Math.max(handX * 100, 0), 100);
+        document.getElementById('hand-cursor').style.left = cursorPercent + '%';
+
+        // --- SHAKLNI TANLASH MANTIQI (ZONALAR) ---
+        if (isHandPresent) {
+            let targetShape = currentShape;
+            
+            // 4 ta teng zonaga bo'ldik: 0-25, 25-50, 50-75, 75-100
+            if (handX < 0.25) targetShape = 'sphere';
+            else if (handX < 0.50) targetShape = 'heart';
+            else if (handX < 0.75) targetShape = 'saturn';
+            else targetShape = 'flower';
+
+            if (targetShape !== currentShape) {
+                calculateShape(targetShape);
+            }
+        }
+
+        // Fizika va Harakat
+        const positions = geometry.attributes.position.array;
+        const colors = geometry.attributes.color.array;
+        const colorObj = new THREE.Color();
+
+        // Chimchilash orqali masshtab (Pinch Scale)
+        let targetScale = isHandPresent ? THREE.MathUtils.mapLinear(pinchDistance, 0.02, 0.3, 0.1, 1.8) : 1.0;
+        targetScale = THREE.MathUtils.clamp(targetScale, 0.1, 2.5);
+
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            const i3 = i * 3;
+
+            // Targetga qarab siljish
+            const tx = targetPositions[i3] * targetScale;
+            const ty = targetPositions[i3 + 1] * targetScale;
+            const tz = targetPositions[i3 + 2] * targetScale;
+
+            positions[i3] += (tx - positions[i3]) * LERP_SPEED;
+            positions[i3 + 1] += (ty - positions[i3 + 1]) * LERP_SPEED;
+            positions[i3 + 2] += (tz - positions[i3 + 2]) * LERP_SPEED;
+
+            // Rang o'yinlari
+            const hue = (time * 0.05 + (positions[i3] * 0.02)) % 1;
+            
+            if (currentShape === 'heart') colorObj.setHSL(0.95, 0.9, 0.5); // Qizil
+            else if (currentShape === 'saturn') colorObj.setHSL(0.1, 0.8, 0.6); // Oltin
+            else if (currentShape === 'flower') colorObj.setHSL(Math.abs(Math.sin(time*0.5)), 0.8, 0.6);
+            else colorObj.setHSL(hue, 0.7, 0.6); // Sphere uchun kamalak
+
+            // Chimchilaganda olov rangi
+            if (isHandPresent && pinchDistance < 0.05) {
+                colorObj.setHSL(0.05, 1.0, 0.5);
+                positions[i3] += (Math.random() - 0.5) * 0.8; // Titrash effekti
+            }
+
+            colors[i3] = colorObj.r;
+            colors[i3+1] = colorObj.g;
+            colors[i3+2] = colorObj.b;
+        }
+
+        geometry.attributes.position.needsUpdate = true;
+        geometry.attributes.color.needsUpdate = true;
+
+        // Tizimni aylantirish
+        if (!isHandPresent) {
+            particles.rotation.y += 0.003;
+        } else {
+            // Qo'l bilan aylantirish
+            particles.rotation.y += (handX - 0.5) * 0.05;
+            particles.rotation.x += (handY - 0.5) * 0.05;
+        }
+
+        renderer.render(scene, camera);
+    }
+
+    function onWindowResize() {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    // --- AI KO'Z (MediaPipe) ---
+    const videoElement = document.getElementById('input_video');
+    
+    function onResults(results) {
+        document.getElementById('loading').style.display = 'none';
+
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            isHandPresent = true;
+            const landmarks = results.multiHandLandmarks[0];
+            
+            // 1. X koordinatani to'g'irlash (Mirror effect)
+            // Endi handX 0 dan 1 gacha bo'ladi
+            handX = 1.0 - landmarks[9].x; 
+            handY = landmarks[9].y;
+
+            // 2. Chimchilash masofasi
+            const thumb = landmarks[4];
+            const index = landmarks[8];
+            const dist = Math.sqrt(
+                Math.pow(thumb.x - index.x, 2) + 
+                Math.pow(thumb.y - index.y, 2)
+            );
+            pinchDistance = dist;
+            
+        } else {
+            isHandPresent = false;
+        }
+    }
+
+    const hands = new Hands({locateFile: (file) => {
+        return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+    }});
+
+    hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.6, // Aniqlikni oshirdik
+        minTrackingConfidence: 0.6
+    });
+
+    hands.onResults(onResults);
+
+    const cameraUtils = new Camera(videoElement, {
+        onFrame: async () => {
+            await hands.send({image: videoElement});
+        },
+        width: 640,
+        height: 480
+    });
+
+    // Ishga tushirish
+    initThree();
+    cameraUtils.start();
+    animate();
+
+</script>
+</body>
+</html>

@@ -1,0 +1,715 @@
+<!-- <!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <title>Magic Hand Particles</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Segoe UI', sans-serif; }
+        canvas { display: block; }
+        
+        #video-container {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            width: 160px;
+            height: 120px;
+            border: 2px solid #ff0055;
+            border-radius: 10px;
+            overflow: hidden;
+            opacity: 0.6;
+            transform: scaleX(-1);
+            z-index: 10;
+        }
+        #input_video { width: 100%; height: 100%; object-fit: cover; }
+        
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #fff;
+            z-index: 20;
+            pointer-events: none;
+        }
+        h1 { margin: 0; font-size: 2rem; text-transform: uppercase; letter-spacing: 2px; text-shadow: 0 0 15px #ff0055; }
+        p { font-size: 1.1rem; color: #ccc; margin-top: 5px; }
+        
+        .status-box {
+            margin-top: 20px;
+            padding: 10px 20px;
+            background: rgba(255, 255, 255, 0.1);
+            border-left: 4px solid #00ffcc;
+            backdrop-filter: blur(5px);
+        }
+
+        #loading {
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            color: #00ffcc;
+            font-size: 1.5rem;
+            text-align: center;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+</head>
+<body>
+
+    <div id="loading">Sehrli kamera yuklanmoqda...<br><small>Ruxsat bering va qo'lingizni ko'rsating</small></div>
+
+    <div id="ui">
+        <h1>Sehrli Zarrachalar</h1>
+        <div class="status-box">
+            <div id="instruction">✊ <b>MUSHT QILING:</b> Zarrachalarni yig'ish</div>
+            <div id="instruction2">🖐 <b>OCHING:</b> Yangi shaklga portlash!</div>
+            <div style="margin-top:10px; color:#ff0055; font-weight:bold" id="current-shape">SHAKL: SHAR</div>
+        </div>
+    </div>
+
+    <div id="video-container">
+        <video id="input_video"></video>
+    </div>
+
+<script>
+    // --- SOZLAMALAR ---
+    const PARTICLE_COUNT = 10000; // Zarrachalar ko'proq
+    const PARTICLE_SIZE = 0.15;
+    const LERP_SPEED = 0.08;
+    
+    // --- SHAKLLAR RO'YXATI ---
+    const SHAPE_TYPES = ['sphere', 'heart', 'saturn', 'flower', 'helix', 'cube'];
+    let currentShapeIndex = 0;
+
+    // --- O'ZGARUVCHILAR ---
+    let scene, camera, renderer, particles, geometry;
+    let targetPositions = [];
+    let time = 0;
+    
+    // Qo'l va Mantiq
+    let handX = 0.5; 
+    let handY = 0.5; 
+    let pinchDistance = 1.0; 
+    let isHandPresent = false;
+    
+    // Holat triggerlari
+    let isGrabbing = false;      // Hozir musht qilinganmi?
+    let wasGrabbing = false;     // Oldingi kadrda mushtmidi?
+
+    // --- THREE.JS ---
+    function initThree() {
+        scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x000000, 0.02);
+
+        camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 35;
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        createParticles();
+        window.addEventListener('resize', onWindowResize, false);
+    }
+
+    function createParticles() {
+        geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(PARTICLE_COUNT * 3);
+        const colors = new Float32Array(PARTICLE_COUNT * 3);
+        targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+
+        const colorObj = new THREE.Color();
+
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            positions[i * 3] = (Math.random() - 0.5) * 100;
+            positions[i * 3 + 1] = (Math.random() - 0.5) * 100;
+            positions[i * 3 + 2] = (Math.random() - 0.5) * 100;
+
+            colorObj.setHSL(Math.random(), 0.7, 0.5);
+            colors[i * 3] = colorObj.r;
+            colors[i * 3 + 1] = colorObj.g;
+            colors[i * 3 + 2] = colorObj.b;
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+        const material = new THREE.PointsMaterial({
+            size: PARTICLE_SIZE,
+            vertexColors: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            transparent: true,
+            opacity: 0.8
+        });
+
+        particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+        
+        calculateShape(SHAPE_TYPES[0]);
+    }
+
+    // --- MATEMATIK SHAKLLAR ---
+    function calculateShape(type) {
+        document.getElementById('current-shape').innerText = "SHAKL: " + type.toUpperCase();
+        
+        // Zarrachalarni biroz sochib yuborish (Portlash effekti uchun)
+        const currentPos = geometry.attributes.position.array;
+        for(let j=0; j<PARTICLE_COUNT; j++) {
+            currentPos[j*3] += (Math.random()-0.5) * 5;
+            currentPos[j*3+1] += (Math.random()-0.5) * 5;
+            currentPos[j*3+2] += (Math.random()-0.5) * 5;
+        }
+
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            const i3 = i * 3;
+            let x, y, z;
+
+            if (type === 'sphere') {
+                const phi = Math.acos(-1 + (2 * i) / PARTICLE_COUNT);
+                const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+                const r = 12;
+                x = r * Math.cos(theta) * Math.sin(phi);
+                y = r * Math.sin(theta) * Math.sin(phi);
+                z = r * Math.cos(phi);
+
+            } else if (type === 'heart') {
+                const phi = (i / PARTICLE_COUNT) * Math.PI * 2;
+                const r = 0.6; 
+                x = r * 16 * Math.pow(Math.sin(phi), 3);
+                y = r * (13 * Math.cos(phi) - 5 * Math.cos(2 * phi) - 2 * Math.cos(3 * phi) - Math.cos(4 * phi));
+                z = (Math.random() - 0.5) * 6;
+                y += 2; // Markazga to'g'irlash
+
+            } else if (type === 'saturn') {
+                if (i < PARTICLE_COUNT * 0.6) {
+                    const phi = Math.acos(-1 + (2 * i) / (PARTICLE_COUNT*0.6));
+                    const theta = Math.sqrt((PARTICLE_COUNT*0.6) * Math.PI) * phi;
+                    const r = 7;
+                    x = r * Math.cos(theta) * Math.sin(phi);
+                    y = r * Math.sin(theta) * Math.sin(phi);
+                    z = r * Math.cos(phi);
+                } else {
+                    const angle = i * 0.1;
+                    const r = 11 + Math.random() * 8;
+                    x = r * Math.cos(angle);
+                    z = r * Math.sin(angle);
+                    y = (Math.random() - 0.5) * 0.3;
+                }
+                // Nishablik
+                const tilt = 0.5;
+                const _x = x;
+                x = _x * Math.cos(tilt) - y * Math.sin(tilt);
+                y = _x * Math.sin(tilt) + y * Math.cos(tilt);
+
+            } else if (type === 'flower') {
+                const phi = Math.acos(-1 + (2 * i) / PARTICLE_COUNT);
+                const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+                const r = 10 + 5 * Math.sin(5 * phi) * Math.cos(4 * theta);
+                x = r * Math.cos(theta) * Math.sin(phi);
+                y = r * Math.sin(theta) * Math.sin(phi);
+                z = r * Math.cos(phi);
+                
+            } else if (type === 'helix') {
+                const t = i * 0.1;
+                x = Math.cos(t) * 8;
+                z = Math.sin(t) * 8;
+                y = (i / PARTICLE_COUNT) * 30 - 15;
+
+            } else if (type === 'cube') {
+                const size = 18;
+                x = (Math.random() - 0.5) * size;
+                y = (Math.random() - 0.5) * size;
+                z = (Math.random() - 0.5) * size;
+                // Faqat qirralari bo'lsin desak murakkabroq, bu to'la kub
+            }
+
+            targetPositions[i3] = x;
+            targetPositions[i3 + 1] = y;
+            targetPositions[i3 + 2] = z;
+        }
+    }
+
+    // --- ANIMATSIYA LOOP ---
+    function animate() {
+        requestAnimationFrame(animate);
+        time += 0.01;
+
+        // 1. MANTIQ: Musht qilish va Ochish
+        if (isHandPresent) {
+            // Agar masofa kichik bo'lsa (0.1), demak musht qilingan
+            isGrabbing = pinchDistance < 0.1;
+
+            // Trigger: Musht ochilganda (wasGrabbing=True, isGrabbing=False)
+            if (wasGrabbing && !isGrabbing) {
+                // Keyingi shaklga o'tish
+                currentShapeIndex = (currentShapeIndex + 1) % SHAPE_TYPES.length;
+                calculateShape(SHAPE_TYPES[currentShapeIndex]);
+            }
+            
+            wasGrabbing = isGrabbing;
+        }
+
+        // 2. FIZIKA
+        const positions = geometry.attributes.position.array;
+        const colors = geometry.attributes.color.array;
+        const colorObj = new THREE.Color();
+
+        // Agar musht qilingan bo'lsa, masshtab kichrayadi (0.01 ga intiladi)
+        // Agar ochiq bo'lsa, normal (1.0)
+        let targetScale = isGrabbing ? 0.05 : 1.2;
+        if (!isHandPresent) targetScale = 1.0;
+
+        // Musht qilinganda "Tortishish kuchi" tezroq bo'ladi
+        const speed = isGrabbing ? 0.15 : LERP_SPEED;
+
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            const i3 = i * 3;
+
+            let tx = targetPositions[i3] * targetScale;
+            let ty = targetPositions[i3 + 1] * targetScale;
+            let tz = targetPositions[i3 + 2] * targetScale;
+
+            // Musht qilinganda qattiq titrash (Energy buildup)
+            if (isGrabbing) {
+                tx += (Math.random() - 0.5) * 5.0;
+                ty += (Math.random() - 0.5) * 5.0;
+                tz += (Math.random() - 0.5) * 5.0;
+            }
+
+            positions[i3] += (tx - positions[i3]) * speed;
+            positions[i3 + 1] += (ty - positions[i3 + 1]) * speed;
+            positions[i3 + 2] += (tz - positions[i3 + 2]) * speed;
+
+            // RANG
+            if (isGrabbing) {
+                // Qizil/Olovrang energiya
+                colorObj.setHSL(0.05 + Math.random()*0.1, 1.0, 0.6);
+            } else {
+                // Har bir shaklning o'z rangi
+                const hueOffset = i * 0.0001;
+                let baseHue = 0.6; // Ko'k
+
+                if (SHAPE_TYPES[currentShapeIndex] === 'heart') baseHue = 0.95; // Qizil
+                else if (SHAPE_TYPES[currentShapeIndex] === 'saturn') baseHue = 0.1; // Oltin
+                else if (SHAPE_TYPES[currentShapeIndex] === 'flower') baseHue = 0.8; // Pushti
+                else if (SHAPE_TYPES[currentShapeIndex] === 'helix') baseHue = 0.3; // Yashil
+                
+                // Doimiy kamalak o'yini
+                const hue = (baseHue + time * 0.1 + hueOffset) % 1;
+                colorObj.setHSL(hue, 0.8, 0.6);
+            }
+
+            colors[i3] = colorObj.r;
+            colors[i3+1] = colorObj.g;
+            colors[i3+2] = colorObj.b;
+        }
+
+        geometry.attributes.position.needsUpdate = true;
+        geometry.attributes.color.needsUpdate = true;
+
+        // AYLANTIRISH
+        if (isHandPresent) {
+            // Qo'l harakati faqat aylantirish uchun
+            // Markazdan qancha uzoq bo'lsa, shuncha aylanadi
+            const rotY = (handX - 0.5) * 3; 
+            const rotX = (handY - 0.5) * 3;
+            
+            particles.rotation.y += (rotY * 0.05 - particles.rotation.y) * 0.1;
+            particles.rotation.x += (rotX * 0.05 - particles.rotation.x) * 0.1;
+        } else {
+            particles.rotation.y += 0.002; // Avto aylanish
+        }
+
+        renderer.render(scene, camera);
+    }
+
+    function onWindowResize() {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    // --- MEDIAPIPE SETUP ---
+    const videoElement = document.getElementById('input_video');
+    
+    function onResults(results) {
+        document.getElementById('loading').style.display = 'none';
+
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            isHandPresent = true;
+            const landmarks = results.multiHandLandmarks[0];
+            
+            handX = 1.0 - landmarks[9].x; 
+            handY = landmarks[9].y;
+
+            const thumb = landmarks[4];
+            const index = landmarks[8];
+            const dist = Math.sqrt(
+                Math.pow(thumb.x - index.x, 2) + 
+                Math.pow(thumb.y - index.y, 2) +
+                Math.pow(thumb.z - index.z, 2) 
+            );
+            pinchDistance = dist;
+            
+        } else {
+            isHandPresent = false;
+        }
+    }
+
+    const hands = new Hands({locateFile: (file) => {
+        return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+    }});
+
+    hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+    });
+
+    hands.onResults(onResults);
+
+    const cameraUtils = new Camera(videoElement, {
+        onFrame: async () => {
+            await hands.send({image: videoElement});
+        },
+        width: 640,
+        height: 480
+    });
+
+    initThree();
+    cameraUtils.start();
+    animate();
+
+</script>
+</body>
+</html> -->
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<title>Magic Hand Particles</title>
+<style>
+body { margin:0; overflow:hidden; background:#000; font-family:Segoe UI,sans-serif; }
+canvas { display:block; }
+
+#video-container{
+position:absolute; bottom:20px; left:20px;
+width:160px; height:120px;
+border:2px solid #ff0055;
+border-radius:10px;
+overflow:hidden;
+opacity:.6;
+transform:scaleX(-1);
+z-index:10;
+}
+#input_video{ width:100%; height:100%; object-fit:cover; }
+
+#ui{
+position:absolute; top:20px; left:20px;
+color:#fff; z-index:20; pointer-events:none;
+}
+h1{ margin:0; font-size:2rem; text-shadow:0 0 15px #ff0055; }
+.status-box{
+margin-top:20px; padding:10px 20px;
+background:rgba(255,255,255,.1);
+border-left:4px solid #00ffcc;
+backdrop-filter:blur(5px);
+}
+
+#loading{
+position:absolute; top:50%; left:50%;
+transform:translate(-50%,-50%);
+color:#00ffcc; font-size:1.5rem;
+}
+</style>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+</head>
+
+<body>
+
+<div id="loading">Sehrli kamera yuklanmoqda...</div>
+
+<div id="ui">
+<h1>Sehrli Zarrachalar</h1>
+<div class="status-box">
+<div>✊ Musht — yig‘ish</div>
+<div>🖐 Ochish — shakl almashish</div>
+<div id="current-shape" style="margin-top:10px;color:#ff0055;font-weight:bold">
+SHAKL: SHAR
+</div>
+</div>
+</div>
+
+<div id="video-container">
+<video id="input_video"></video>
+</div>
+
+<script>
+// ================== SOZLAMALAR ==================
+const PARTICLE_COUNT = 10000;
+const PARTICLE_SIZE = 0.15;
+const LERP_SPEED = 0.08;
+
+const SHAPE_TYPES = ['sphere','heart','saturn','flower','helix','cube'];
+let currentShapeIndex = 0;
+
+let scene,camera,renderer,particles,geometry;
+let targetPositions = new Float32Array(PARTICLE_COUNT*3);
+let time = 0;
+
+// HAND DATA
+let handX=0.5, handY=0.5, handDepth=0;
+let pinchDistance=1;
+let isHandPresent=false;
+let isGrabbing=false, wasGrabbing=false;
+
+// ================== THREE ==================
+function initThree(){
+scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x000000,0.02);
+
+camera = new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.1,1000);
+camera.position.z = 35;
+
+renderer = new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+document.body.appendChild(renderer.domElement);
+
+createParticles();
+addEventListener('resize',()=> {
+camera.aspect = innerWidth/innerHeight;
+camera.updateProjectionMatrix();
+renderer.setSize(innerWidth,innerHeight);
+});
+}
+
+function createParticles(){
+geometry = new THREE.BufferGeometry();
+const pos = new Float32Array(PARTICLE_COUNT*3);
+const col = new Float32Array(PARTICLE_COUNT*3);
+const c = new THREE.Color();
+
+for(let i=0;i<PARTICLE_COUNT;i++){
+pos[i*3]=(Math.random()-.5)*100;
+pos[i*3+1]=(Math.random()-.5)*100;
+pos[i*3+2]=(Math.random()-.5)*100;
+c.setHSL(Math.random(),.7,.5);
+col[i*3]=c.r; col[i*3+1]=c.g; col[i*3+2]=c.b;
+}
+
+geometry.setAttribute('position',new THREE.BufferAttribute(pos,3));
+geometry.setAttribute('color',new THREE.BufferAttribute(col,3));
+
+particles = new THREE.Points(
+geometry,
+new THREE.PointsMaterial({
+size:PARTICLE_SIZE,
+vertexColors:true,
+transparent:true,
+opacity:.8,
+blending:THREE.AdditiveBlending,
+depthWrite:false
+})
+);
+scene.add(particles);
+calculateShape(SHAPE_TYPES[0]);
+}
+
+// ================== SHAPES ==================
+function calculateShape(type){
+document.getElementById('current-shape').innerText="SHAKL: "+type.toUpperCase();
+
+for(let i=0;i<PARTICLE_COUNT;i++){
+const i3=i*3;
+let x,y,z;
+
+if(type==='sphere'){
+const phi=Math.acos(-1+2*i/PARTICLE_COUNT);
+const th=Math.sqrt(PARTICLE_COUNT*Math.PI)*phi;
+x=12*Math.cos(th)*Math.sin(phi);
+y=12*Math.sin(th)*Math.sin(phi);
+z=12*Math.cos(phi);
+}
+else if(type==='heart'){
+const a=i/PARTICLE_COUNT*Math.PI*2;
+x=16*Math.pow(Math.sin(a),3)*.6;
+y=(13*Math.cos(a)-5*Math.cos(2*a)-2*Math.cos(3*a)-Math.cos(4*a))*.6+2;
+z=(Math.random()-.5)*6;
+}
+else if(type==='helix'){
+const t=i*.1;
+x=Math.cos(t)*8;
+z=Math.sin(t)*8;
+y=i/PARTICLE_COUNT*30-15;
+}
+else{
+x=(Math.random()-.5)*18;
+y=(Math.random()-.5)*18;
+z=(Math.random()-.5)*18;
+}
+
+targetPositions[i3]=x;
+targetPositions[i3+1]=y;
+targetPositions[i3+2]=z;
+}
+}
+
+// ================== ANIMATE ==================
+function animate(){
+requestAnimationFrame(animate);
+time+=.01;
+
+if(isHandPresent){
+isGrabbing = pinchDistance < .1;
+if(wasGrabbing && !isGrabbing){
+currentShapeIndex=(currentShapeIndex+1)%SHAPE_TYPES.length;
+calculateShape(SHAPE_TYPES[currentShapeIndex]);
+}
+wasGrabbing=isGrabbing;
+}
+
+const pos=geometry.attributes.position.array;
+const col=geometry.attributes.color.array;
+const c=new THREE.Color();
+
+const scale=isGrabbing?.05:1.2;
+const speed=isGrabbing?.18:LERP_SPEED;
+
+for(let i=0;i<PARTICLE_COUNT;i++){
+const i3=i*3;
+pos[i3]+=((targetPositions[i3]*scale)-pos[i3])*speed;
+pos[i3+1]+=((targetPositions[i3+1]*scale)-pos[i3+1])*speed;
+pos[i3+2]+=((targetPositions[i3+2]*scale)-pos[i3+2])*speed;
+
+const hue=(time*.15+i*.0001)%1;
+c.setHSL(hue,.8,.6);
+col[i3]=c.r; col[i3+1]=c.g; col[i3+2]=c.b;
+}
+
+geometry.attributes.position.needsUpdate=true;
+geometry.attributes.color.needsUpdate=true;
+
+// 🔥 ERKIN + TEZ AYLANISH
+if(isHandPresent){
+const rotY=(handX-.5)*8;
+const rotX=(handY-.5)*8;
+particles.rotation.y+=rotY*.15;
+particles.rotation.x+=rotX*.15;
+}else{
+particles.rotation.y+=.002;
+}
+
+// 🔥 DEPTH (ICHIGA KIRISH)
+if(isHandPresent){
+const tz=35+handDepth*70;
+camera.position.z+=(tz-camera.position.z)*.12;
+}else{
+camera.position.z+=(35-camera.position.z)*.05;
+}
+
+renderer.render(scene,camera);
+}
+
+// ================== MEDIAPIPE ==================
+const video=document.getElementById('input_video');
+
+function onResults(res){
+document.getElementById('loading').style.display='none';
+if(res.multiHandLandmarks?.length){
+isHandPresent=true;
+const lm=res.multiHandLandmarks[0];
+handX=1-lm[9].x;
+handY=lm[9].y;
+handDepth=lm[9].z;
+const dx=lm[4].x-lm[8].x;
+const dy=lm[4].y-lm[8].y;
+const dz=lm[4].z-lm[8].z;
+pinchDistance=Math.sqrt(dx*dx+dy*dy+dz*dz);
+}else{
+isHandPresent=false;
+}
+}
+
+const hands=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+hands.setOptions({maxNumHands:1,modelComplexity:1,minDetectionConfidence:.6,minTrackingConfidence:.6});
+hands.onResults(onResults);
+
+new Camera(video,{
+onFrame:async()=>await hands.send({image:video}),
+width:640,height:480
+}).start();
+
+initThree();
+animate();
+</script>
+</body>
+</html>

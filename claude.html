@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hand Gesture Particle System</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            overflow: hidden;
+            font-family: 'Arial', sans-serif;
+            background: #000;
+        }
+        #canvas {
+            display: block;
+            width: 100%;
+            height: 100vh;
+        }
+        #video {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            width: 200px;
+            height: 150px;
+            border: 2px solid #fff;
+            border-radius: 8px;
+            transform: scaleX(-1);
+            z-index: 10;
+        }
+        #controls {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 15px;
+            border-radius: 10px;
+            color: #fff;
+            z-index: 10;
+            max-width: 250px;
+        }
+        #controls h3 {
+            margin-bottom: 10px;
+            font-size: 16px;
+        }
+        .control-group {
+            margin-bottom: 10px;
+        }
+        .control-group label {
+            display: block;
+            margin-bottom: 5px;
+            font-size: 12px;
+        }
+        .control-group select, .control-group button {
+            width: 100%;
+            padding: 8px;
+            border: none;
+            border-radius: 5px;
+            background: #333;
+            color: #fff;
+            cursor: pointer;
+            font-size: 12px;
+        }
+        .control-group button {
+            background: #4CAF50;
+            margin-top: 5px;
+        }
+        .control-group button:hover {
+            background: #45a049;
+        }
+        #status {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0, 0, 0, 0.8);
+            padding: 10px 20px;
+            border-radius: 20px;
+            color: #fff;
+            font-size: 14px;
+            z-index: 10;
+        }
+        .loading {
+            color: #ff9800;
+        }
+        .ready {
+            color: #4CAF50;
+        }
+        .error {
+            color: #f44336;
+        }
+        @keyframes fadeInOut {
+            0% { opacity: 0; transform: translate(-50%, -50%) scale(0.5); }
+            50% { opacity: 1; transform: translate(-50%, -50%) scale(1.1); }
+            100% { opacity: 0; transform: translate(-50%, -50%) scale(1); }
+        }
+    </style>
+</head>
+<body>
+    <video id="video" autoplay playsinline></video>
+    <canvas id="canvas"></canvas>
+    
+    <div id="controls">
+        <h3>🎨 Particle Controls</h3>
+        <div class="control-group">
+            <label>Template:</label>
+            <select id="templateSelect">
+                <option value="sphere">Sphere</option>
+                <option value="heart">Heart ❤️</option>
+                <option value="flower">Flower 🌸</option>
+                <option value="saturn">Saturn 🪐</option>
+                <option value="fireworks">Fireworks 🎆</option>
+                <option value="spiral">Spiral 🌀</option>
+                <option value="cube">Cube 📦</option>
+            </select>
+        </div>
+        <div class="control-group">
+            <label>Gestures:</label>
+            <button onclick="toggleCamera()">Toggle Camera</button>
+        </div>
+        <div style="font-size: 11px; margin-top: 10px; line-height: 1.4;">
+            <strong>Hand Controls:</strong><br>
+            • Open hand: Expand particles<br>
+            • Closed fist: Contract particles<br>
+            • Move hand: Control position<br>
+            • <strong>Swipe Left/Right: Change shape</strong>
+        </div>
+    </div>
+    
+    <div id="status" class="loading">Initializing...</div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    
+    <script>
+        let scene, camera, renderer, particles, particleSystem;
+        let handDetected = false;
+        let handX = 0, handY = 0, handZ = 0;
+        let targetScale = 1;
+        let currentScale = 1;
+        let colorHue = 0;
+        let cameraEnabled = true;
+        
+        const particleCount = 5000;
+        let currentTemplate = 'sphere';
+        
+        // Gesture detection variables
+        let previousHandX = 0;
+        let swipeThreshold = 0.15;
+        let gestureTimeout = null;
+        const templates = ['sphere', 'heart', 'flower', 'saturn', 'fireworks', 'spiral', 'cube'];
+        let currentTemplateIndex = 0;
+        
+        // Initialize Three.js
+        function initThree() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 5;
+            
+            renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('canvas'), antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setClearColor(0x000000);
+            
+            createParticleSystem();
+            
+            animate();
+        }
+        
+        // Particle position templates
+        function getParticlePosition(index, template) {
+            const t = index / particleCount;
+            const phi = Math.acos(-1 + (2 * index) / particleCount);
+            const theta = Math.sqrt(particleCount * Math.PI) * phi;
+            
+            switch(template) {
+                case 'heart':
+                    const a = t * Math.PI * 2;
+                    return {
+                        x: 16 * Math.pow(Math.sin(a), 3) * 0.1,
+                        y: (13 * Math.cos(a) - 5 * Math.cos(2*a) - 2 * Math.cos(3*a) - Math.cos(4*a)) * 0.1,
+                        z: (Math.sin(a * 3) * 0.5)
+                    };
+                    
+                case 'flower':
+                    const angle = t * Math.PI * 16;
+                    const r = Math.sin(t * Math.PI * 6) * 2;
+                    return {
+                        x: r * Math.cos(angle),
+                        y: r * Math.sin(angle),
+                        z: Math.sin(t * Math.PI * 4) * 0.5
+                    };
+                    
+                case 'saturn':
+                    const isSphere = Math.random() > 0.3;
+                    if (isSphere) {
+                        return {
+                            x: Math.sin(phi) * Math.cos(theta),
+                            y: Math.sin(phi) * Math.sin(theta),
+                            z: Math.cos(phi)
+                        };
+                    } else {
+                        const ringAngle = t * Math.PI * 2;
+                        const ringRadius = 1.5 + Math.random() * 0.3;
+                        return {
+                            x: ringRadius * Math.cos(ringAngle),
+                            y: (Math.random() - 0.5) * 0.1,
+                            z: ringRadius * Math.sin(ringAngle)
+                        };
+                    }
+                    
+                case 'fireworks':
+                    const burstAngle = (index / particleCount) * Math.PI * 2;
+                    const burstRadius = Math.pow(Math.random(), 0.5) * 3;
+                    const burstHeight = (Math.random() - 0.5) * 2;
+                    return {
+                        x: burstRadius * Math.cos(burstAngle),
+                        y: burstHeight,
+                        z: burstRadius * Math.sin(burstAngle)
+                    };
+                    
+                case 'spiral':
+                    const spiralT = t * Math.PI * 10;
+                    const spiralR = t * 2;
+                    return {
+                        x: spiralR * Math.cos(spiralT),
+                        y: (t - 0.5) * 4,
+                        z: spiralR * Math.sin(spiralT)
+                    };
+                    
+                case 'cube':
+                    const cubeSize = 2;
+                    const face = Math.floor(Math.random() * 6);
+                    const u = Math.random() * cubeSize - cubeSize/2;
+                    const v = Math.random() * cubeSize - cubeSize/2;
+                    
+                    switch(face) {
+                        case 0: return { x: cubeSize/2, y: u, z: v };
+                        case 1: return { x: -cubeSize/2, y: u, z: v };
+                        case 2: return { x: u, y: cubeSize/2, z: v };
+                        case 3: return { x: u, y: -cubeSize/2, z: v };
+                        case 4: return { x: u, y: v, z: cubeSize/2 };
+                        case 5: return { x: u, y: v, z: -cubeSize/2 };
+                    }
+                    
+                default: // sphere
+                    return {
+                        x: Math.sin(phi) * Math.cos(theta),
+                        y: Math.sin(phi) * Math.sin(theta),
+                        z: Math.cos(phi)
+                    };
+            }
+        }
+        
+        function createParticleSystem() {
+            if (particleSystem) {
+                scene.remove(particleSystem);
+            }
+            
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(particleCount * 3);
+            const colors = new Float32Array(particleCount * 3);
+            
+            for (let i = 0; i < particleCount; i++) {
+                const pos = getParticlePosition(i, currentTemplate);
+                positions[i * 3] = pos.x;
+                positions[i * 3 + 1] = pos.y;
+                positions[i * 3 + 2] = pos.z;
+                
+                const color = new THREE.Color();
+                color.setHSL(i / particleCount, 1.0, 0.5);
+                colors[i * 3] = color.r;
+                colors[i * 3 + 1] = color.g;
+                colors[i * 3 + 2] = color.b;
+            }
+            
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            
+            const material = new THREE.PointsMaterial({
+                size: 0.05,
+                vertexColors: true,
+                transparent: true,
+                opacity: 0.8,
+                blending: THREE.AdditiveBlending
+            });
+            
+            particleSystem = new THREE.Points(geometry, material);
+            scene.add(particleSystem);
+        }
+        
+        function changeTemplate(template) {
+            currentTemplate = template;
+            currentTemplateIndex = templates.indexOf(template);
+            createParticleSystem();
+            
+            // Update dropdown
+            document.getElementById('templateSelect').value = template;
+            
+            // Show notification
+            showNotification(template.charAt(0).toUpperCase() + template.slice(1));
+        }
+        
+        function showNotification(text) {
+            const notification = document.createElement('div');
+            notification.style.cssText = `
+                position: fixed;
+                top: 50%;
+                left: 50%;
+                transform: translate(-50%, -50%);
+                background: rgba(255, 255, 255, 0.9);
+                color: #000;
+                padding: 20px 40px;
+                border-radius: 15px;
+                font-size: 24px;
+                font-weight: bold;
+                z-index: 1000;
+                animation: fadeInOut 1s ease-in-out;
+            `;
+            notification.textContent = text;
+            document.body.appendChild(notification);
+            
+            setTimeout(() => {
+                document.body.removeChild(notification);
+            }, 1000);
+        }
+        
+        // Animation loop
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            if (particleSystem) {
+                // Smooth scale transition
+                currentScale += (targetScale - currentScale) * 0.1;
+                particleSystem.scale.set(currentScale, currentScale, currentScale);
+                
+                // Rotate particles
+                particleSystem.rotation.y += 0.005;
+                particleSystem.rotation.x += 0.002;
+                
+                // Update colors
+                if (handDetected) {
+                    colorHue += 0.01;
+                    if (colorHue > 1) colorHue = 0;
+                    
+                    const colors = particleSystem.geometry.attributes.color.array;
+                    for (let i = 0; i < particleCount; i++) {
+                        const color = new THREE.Color();
+                        color.setHSL((colorHue + i / particleCount) % 1, 1.0, 0.5);
+                        colors[i * 3] = color.r;
+                        colors[i * 3 + 1] = color.g;
+                        colors[i * 3 + 2] = color.b;
+                    }
+                    particleSystem.geometry.attributes.color.needsUpdate = true;
+                    
+                    // Move particle system based on hand position
+                    particleSystem.position.x += (handX - particleSystem.position.x) * 0.1;
+                    particleSystem.position.y += (handY - particleSystem.position.y) * 0.1;
+                }
+            }
+            
+            renderer.render(scene, camera);
+        }
+        
+        // Hand tracking
+        let hands, cameraStream;
+        
+        async function initHandTracking() {
+            const video = document.getElementById('video');
+            const status = document.getElementById('status');
+            
+            try {
+                status.textContent = 'Requesting camera access...';
+                
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: 'user' } 
+                });
+                video.srcObject = stream;
+                cameraStream = stream;
+                
+                status.textContent = 'Loading hand detection model...';
+                
+                hands = new Hands({
+                    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+                });
+                
+                hands.setOptions({
+                    maxNumHands: 1,
+                    modelComplexity: 1,
+                    minDetectionConfidence: 0.5,
+                    minTrackingConfidence: 0.5
+                });
+                
+                hands.onResults(onHandResults);
+                
+                const cam = new Camera(video, {
+                    onFrame: async () => {
+                        if (cameraEnabled) {
+                            await hands.send({ image: video });
+                        }
+                    },
+                    width: 640,
+                    height: 480
+                });
+                cam.start();
+                
+                status.textContent = '✓ Ready! Show your hand to the camera';
+                status.className = 'ready';
+                
+            } catch (error) {
+                console.error('Camera error:', error);
+                status.textContent = '✗ Camera access denied';
+                status.className = 'error';
+            }
+        }
+        
+        function onHandResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // Get palm center (landmark 9)
+                const palm = landmarks[9];
+                const newHandX = (palm.x - 0.5) * 10;
+                handY = -(palm.y - 0.5) * 10;
+                handZ = palm.z * 5;
+                
+                // Detect swipe gesture
+                if (handDetected) {
+                    const deltaX = newHandX - previousHandX;
+                    
+                    // Swipe right - next template
+                    if (deltaX > swipeThreshold && !gestureTimeout) {
+                        currentTemplateIndex = (currentTemplateIndex + 1) % templates.length;
+                        changeTemplate(templates[currentTemplateIndex]);
+                        
+                        gestureTimeout = setTimeout(() => {
+                            gestureTimeout = null;
+                        }, 800);
+                    }
+                    
+                    // Swipe left - previous template
+                    if (deltaX < -swipeThreshold && !gestureTimeout) {
+                        currentTemplateIndex = (currentTemplateIndex - 1 + templates.length) % templates.length;
+                        changeTemplate(templates[currentTemplateIndex]);
+                        
+                        gestureTimeout = setTimeout(() => {
+                            gestureTimeout = null;
+                        }, 800);
+                    }
+                }
+                
+                previousHandX = newHandX;
+                handX = newHandX;
+                
+                // Calculate hand openness (distance between thumb tip and pinky tip)
+                const thumbTip = landmarks[4];
+                const pinkyTip = landmarks[20];
+                const distance = Math.sqrt(
+                    Math.pow(thumbTip.x - pinkyTip.x, 2) +
+                    Math.pow(thumbTip.y - pinkyTip.y, 2)
+                );
+                
+                // Map distance to scale (open hand = expand, closed = contract)
+                targetScale = 0.5 + distance * 3;
+                
+                handDetected = true;
+                document.getElementById('status').textContent = '👋 Hand detected! Swipe to change shape';
+                document.getElementById('status').className = 'ready';
+            } else {
+                handDetected = false;
+                targetScale = 1;
+                previousHandX = 0;
+                document.getElementById('status').textContent = '🖐️ Show your hand';
+                document.getElementById('status').className = '';
+            }
+        }
+        
+        function toggleCamera() {
+            cameraEnabled = !cameraEnabled;
+            const video = document.getElementById('video');
+            video.style.display = cameraEnabled ? 'block' : 'none';
+            
+            if (!cameraEnabled) {
+                handDetected = false;
+                targetScale = 1;
+            }
+        }
+        
+        // Event listeners
+        document.getElementById('templateSelect').addEventListener('change', (e) => {
+            changeTemplate(e.target.value);
+        });
+        
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+        
+        // Initialize
+        initThree();
+        initHandTracking();
+    </script>
+</body>
+</html>
